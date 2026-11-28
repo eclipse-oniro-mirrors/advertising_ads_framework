@@ -29,20 +29,16 @@ const CLICK = 2;
 const CLOSE = 3;
 const INTERACTION_TOUCH = 4;
 const INTERACTION_SENSOR = 5;
-const FEEDBACK_CLICK = 6;
 const CODE_SUCCESS = 200;
 const SPLASH = 1;
-
+const WINDOW_STATUS_SHOWN = 1;
+const WINDOW_STATUS_HIDDEN = 2;
+const VISIBLE_LIFECYCLE_PHASES = ['appear', 'foreground', 'connect', 'reuse', 'aboutToAppear'];
 const TYPE_MAIN = 'main';
-const TYPE_INTERACTION = 'interaction';
-const TYPE_FEEDBACK = 'feedback';
-
-const INTERACTION_TYPE_SLIDE = 1;
-const INTERACTION_TYPE_SHAKE = 2;
-const INTERACTION_TYPE_TWIST = 3;
-const INTERACTION_TYPE_TILT = 4;
-const SENSOR_INTERACTION_TYPES = [INTERACTION_TYPE_SHAKE, INTERACTION_TYPE_TWIST, INTERACTION_TYPE_TILT];
-
+const INTERACT_BIND_RETRY_INTERVAL = 100;
+const INTERACT_BIND_MAX_RETRY = 3;
+const INTERACT_POINT_MAX_COUNT = 100;
+const INTERACT_COMPONENT_ID_MAX_LEN = 128;
 const TOUCH_TYPE_DOWN = 0;
 const TOUCH_TYPE_UP = 1;
 const TOUCH_TYPE_MOVE = 2;
@@ -64,23 +60,19 @@ const EVENT_FIELD_BUILDERS = {
   [CLOSE]: () => {
   },
   [INTERACTION_TOUCH]: ({ fields, event }) => {
-    fields.interactionType = event.interactionType.toString();
-    fields.x = event.x.toString();
-    fields.y = event.y.toString();
-    fields.displayX = event.displayX.toString();
-    fields.displayY = event.displayY.toString();
-    fields.touchType = event.touchType.toString();
-    fields.touchId = event.touchId.toString();
-    fields.timestamp = event.timestamp.toString();
+    fields.componentId = event.componentId;
+    fields.points = event.points;
+    fields.targetX = event.targetX;
+    fields.targetY = event.targetY;
+    fields.targetWidth = event.targetWidth;
+    fields.targetHeight = event.targetHeight;
   },
   [INTERACTION_SENSOR]: ({ fields, event }) => {
-    fields.interactionType = event.interactionType.toString();
+    fields.componentId = event.componentId;
     fields.visible = event.visible ? 'true' : 'false';
-  },
-  [FEEDBACK_CLICK]: ({ fields, event }) => {
-    fields.feedbackComponentId = event.feedbackComponentId || '';
-    fields.xAxis = event.xAxis?.toString() || '';
-    fields.yAxis = event.yAxis?.toString() || '';
+    if (event.phase) {
+      fields.phase = event.phase;
+    }
   }
 };
 const AdMainCounterMap = new Map();
@@ -149,6 +141,11 @@ class AdComponent extends ViewPU {
     this.stateCallbackStub = null;
     this.isReconnecting = false;
     this.eventQueue = [];
+    this.interactComponentIds = [];
+    this.hasInteract = false;
+    this.interactNodes = [];
+    this.interactTouchPoints = new Map();
+    this.lifecycleNotify = false;
     this.setInitiallyProvidedValue(p1);
     this.declareWatch('rollPlayState', this.onRollPlayStateChange);
   }
@@ -290,15 +287,8 @@ class AdComponent extends ViewPU {
       xAxis: '',
       yAxis: '',
       event: '',
-      interactionType: '',
-      x: '',
-      y: '',
-      displayX: '',
-      displayY: '',
-      touchType: '',
-      touchId: '',
-      timestamp: '',
-      feedbackComponentId: ''
+      componentId: '',
+      points: undefined
     };
   }
 
@@ -380,6 +370,8 @@ class AdComponent extends ViewPU {
       }
       if (u === INIT) {
         this.showComponent = true;
+        this.bindInteractNodes();
+        this.sendInteractionMountEvents();
       }
     } catch (j) {
       hilog.error(HILOG_DOMAIN_CODE, 'AdComponent',
@@ -403,10 +395,17 @@ class AdComponent extends ViewPU {
     this.getConfigJsonData();
     this.getSuggestedCompHeight();
     this.registerWindowObserver();
+    if (this.lifecycleNotify) {
+      this.notifyComponentLifecycle('aboutToAppear');
+    }
   }
 
   async aboutToDisappear() {
     hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent aboutToDisappear.`);
+    if (this.lifecycleNotify) {
+      this.notifyComponentLifecycle('aboutToDisappear', this.interactComponentIds);
+    }
+    this.unbindInteractNodes();
     this.clearMainAdCounter();
     this.unregisterWindowObserver();
     hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent aboutToDisappear connection:${AdConnectionManager.connection}`);
@@ -430,7 +429,7 @@ class AdComponent extends ViewPU {
       this.showComponent = true;
     }
     this.connectServiceExtAbility();
-    this.sendInteractionSensorMountEvent();
+    this.parseInteractComponentIds();
   }
 
   checkMainAdDuplicate() {
@@ -490,6 +489,9 @@ class AdComponent extends ViewPU {
     AdConnectionManager.connection = this.context?.connectServiceExtensionAbility(a1, {
       onConnect: (b1, c1) => {
         hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onConnect success.`);
+        if (this.lifecycleNotify) {
+          this.notifyComponentLifecycle('connect');
+        }
         if (c1 === null) {
           hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onConnect remote is null.`);
           return;
@@ -501,6 +503,9 @@ class AdComponent extends ViewPU {
       },
       onDisconnect: () => {
         hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onDisconnect`);
+        if (this.lifecycleNotify) {
+          this.notifyComponentLifecycle('disconnect');
+        }
         AdConnectionManager.connection = -1;
       },
       onFailed: () => {
@@ -645,10 +650,6 @@ class AdComponent extends ViewPU {
 
   onAreaClick(clickEvent) {
     let t;
-    const type = this.displayOptions?.type;
-    if (type === TYPE_INTERACTION || type === TYPE_FEEDBACK) {
-      return;
-    }
     hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onClick, type:${this.displayOptions?.isClickable}`);
     if (this.displayOptions?.isClickable && this.isAdRenderer) {
       const u = CLICK;
@@ -656,26 +657,55 @@ class AdComponent extends ViewPU {
     }
   }
 
-  onAdTouch(touchEvent) {
-    const type = this.displayOptions?.type;
-    const interactionType = this.displayOptions?.interactionType;
-    if (type !== TYPE_INTERACTION || interactionType !== INTERACTION_TYPE_SLIDE || !this.isAdRenderer) {
+  onInteractTouch(componentId, touchEvent) {
+    const changed = touchEvent.changedTouches;
+    if (!changed || changed.length === 0) {
       return;
     }
-    if (!touchEvent.touches || touchEvent.touches.length === 0) {
+    const touchType = this.mapTouchType(touchEvent.type);
+    let points = this.interactTouchPoints.get(componentId);
+    if (points === undefined) {
+      points = [];
+      this.interactTouchPoints.set(componentId, points);
+    }
+    changed.forEach(t => {
+      points.push({
+        x: t.x,
+        y: t.y,
+        displayX: t.screenX,
+        displayY: t.screenY,
+        touchType: touchType,
+        touchId: t.id || 0,
+        timestamp: Date.now()
+      });
+    });
+    if (points.length > INTERACT_POINT_MAX_COUNT) {
+      points.splice(1, points.length - INTERACT_POINT_MAX_COUNT);
+    }
+    if (touchType !== TOUCH_TYPE_UP && touchType !== TOUCH_TYPE_CANCEL) {
       return;
     }
+    this.interactTouchPoints.delete(componentId);
+    if (!this.isValidTouchPoints(points)) {
+      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `invalid touch points, componentId: ${componentId}, drop`);
+      return;
+    }
+    const area = touchEvent.target?.area;
     const event = {
-      interactionType: INTERACTION_TYPE_SLIDE,
-      x: touchEvent.touches[0].x,
-      y: touchEvent.touches[0].y,
-      displayX: touchEvent.touches[0].screenX,
-      displayY: touchEvent.touches[0].screenY,
-      touchType: this.mapTouchType(touchEvent.type),
-      touchId: touchEvent.touches[0].id || 0,
-      timestamp: Date.now()
+      componentId: componentId,
+      points: points,
+      targetX: Number(area?.globalPosition?.x) || 0,
+      targetY: Number(area?.globalPosition?.y) || 0,
+      targetWidth: Number(area?.width) || 0,
+      targetHeight: Number(area?.height) || 0
     };
     this.sendDataRequest(INTERACTION_TOUCH, 0, false, event);
+  }
+
+  isValidTouchPoints(points) {
+    return points.every(p => Number.isFinite(p.x) && Number.isFinite(p.y) &&
+      Number.isFinite(p.displayX) && Number.isFinite(p.displayY) &&
+      Number.isFinite(p.timestamp) && p.touchType >= 0 && p.touchType <= 3);
   }
 
   mapTouchType(type) {
@@ -688,30 +718,227 @@ class AdComponent extends ViewPU {
     }
   }
 
-  sendInteractionSensorMountEvent() {
-    const type = this.displayOptions?.type;
-    const interactionType = this.displayOptions?.interactionType;
-    if (type !== TYPE_INTERACTION || !SENSOR_INTERACTION_TYPES.includes(interactionType) || !this.isAdRenderer) {
+  parseInteractComponentIds() {
+    this.interactComponentIds = [];
+    this.hasInteract = false;
+    this.lifecycleNotify = false;
+    const groupList = this.parseInteractGroups(this.displayOptions?.interact);
+    if (groupList === null) {
       return;
     }
-    const event = {
-      interactionType: interactionType,
-      visible: true
-    };
-    this.sendDataRequest(INTERACTION_SENSOR, 0, true, event);
+    const idSet = new Set();
+    groupList.forEach(group => this.collectGroupIds(group, idSet));
+    this.interactComponentIds = Array.from(idSet);
+    this.hasInteract = this.interactComponentIds.length > 0;
+    this.lifecycleNotify = this.parseLifecycleNotify(groupList);
+    hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `parseInteract done, size: ${this.interactComponentIds.length}, lifecycleNotify: ${this.lifecycleNotify}`);
   }
 
-  onFeedbackClick(clickEvent) {
-    const type = this.displayOptions?.type;
-    if (type !== TYPE_FEEDBACK || !this.isAdRenderer) {
+  parseLifecycleNotify(groupList) {
+    let result = false;
+    for (const group of groupList) {
+      if (!group || typeof group !== 'object' || Array.isArray(group)) {
+        continue;
+      }
+      const val = group.lifecycleNotify;
+      if (val === true) {
+        result = true;
+        continue;
+      }
+      if (result === true) {
+        continue;
+      }
+      if (Array.isArray(val) && val.length > 0) {
+        const ids = val.filter(id => typeof id === 'string' && id.length > 0);
+        if (ids.length === 0) {
+          continue;
+        }
+        if (Array.isArray(result)) {
+          result = Array.from(new Set([...result, ...ids]));
+        } else {
+          result = ids;
+        }
+      }
+    }
+    return result;
+  }
+  
+  parseInteractGroups(interact) {
+    if (interact === undefined || interact === null || interact === '') {
+      hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', 'no interact config, skip');
+      return null;
+    }
+    if (typeof interact === 'string') {
+      return this.parseInteractJson(interact);
+    }
+    return this.toGroupList(interact);
+  }
+
+  parseInteractJson(interactJson) {
+    try {
+      return this.toGroupList(JSON.parse(interactJson));
+    } catch (e) {
+      hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `parse interact failed, err: ${e?.message}`);
+      return null;
+    }
+  }
+
+  toGroupList(groups) {
+    if (groups === null || typeof groups !== 'object') {
+      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', 'interact config invalid, skip');
+      return null;
+    }
+    return Array.isArray(groups) ? groups : [groups];
+  }
+
+  collectGroupIds(group, idSet) {
+    if (group === null || typeof group !== 'object' || Array.isArray(group)) {
       return;
     }
-    const event = {
-      feedbackComponentId: this.displayOptions?.feedbackComponentId || '',
-      xAxis: clickEvent.tapLocation?.x || clickEvent.x || 0,
-      yAxis: clickEvent.tapLocation?.y || clickEvent.y || 0
-    };
-    this.sendDataRequest(FEEDBACK_CLICK, 0, false, event);
+    Object.keys(group).forEach(key => this.collectIdList(group[key], key, idSet));
+  }
+
+  collectIdList(ids, key, idSet) {
+    if (!Array.isArray(ids)) {
+      return;
+    }
+    ids.forEach(id => {
+      if (!this.isValidInteractId(id)) {
+        hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `invalid componentId, key: ${key}, skip`);
+        return;
+      }
+      idSet.add(id);
+    });
+  }
+
+  isValidInteractId(id) {
+    return typeof id === 'string' && id.length > 0 && id.length <= INTERACT_COMPONENT_ID_MAX_LEN;
+  }
+
+  bindInteractNodes() {
+    if (!this.hasInteract || !this.isAdRenderer) {
+      return;
+    }
+    this.bindInteractNodesRetry(0);
+  }
+
+  bindInteractNodesRetry(retry) {
+    if (!this.hasInteract) {
+      return;
+    }
+    let uiContext = null;
+    try {
+      uiContext = this.getUIContext();
+    } catch (e) {
+      hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `getUIContext failed, err: ${e?.message}`);
+      return;
+    }
+    if (!uiContext) {
+      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', 'uiContext null, skip bind');
+      return;
+    }
+    const pending = [];
+    this.interactComponentIds.forEach(id => {
+      if (this.interactNodes.some(node => node.componentId === id)) {
+        return;
+      }
+      const frameNode = uiContext.getFrameNodeById(id);
+      const commonEvent = frameNode?.commonEvent;
+      if (!commonEvent) {
+        pending.push(id);
+        return;
+      }
+      commonEvent.setOnTouch((touchEvent) => this.onInteractTouch(id, touchEvent));
+      if (this.shouldNotifyComponent(id)) {
+        commonEvent.setOnAppear(() => this.sendInteractVisibility(id, true, 'appear'));
+        commonEvent.setOnDisappear(() => this.sendInteractVisibility(id, false, 'disappear'));
+      }
+      this.interactNodes.push({ componentId: id, commonEvent: commonEvent });
+      hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `bind interact node, id: ${id}`);
+    });
+    if (pending.length === 0) {
+      hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `bind interact done, size: ${this.interactNodes.length}`);
+      return;
+    }
+    if (retry >= INTERACT_BIND_MAX_RETRY) {
+      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `bind retry exhausted, pending: ${pending.join(',')}`);
+      return;
+    }
+    hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `bind interact retry: ${retry}, pending: ${pending.join(',')}`);
+    setTimeout(() => this.bindInteractNodesRetry(retry + 1), INTERACT_BIND_RETRY_INTERVAL);
+  }
+
+  unbindInteractNodes() {
+    if (this.interactNodes.length === 0 && this.interactTouchPoints.size === 0) {
+      return;
+    }
+    this.interactNodes.forEach(node => {
+      try {
+        node.commonEvent.setOnTouch(undefined);
+        if (this.shouldNotifyComponent(node.componentId)) {
+          node.commonEvent.setOnAppear(undefined);
+          node.commonEvent.setOnDisappear(undefined);
+        }
+      } catch (e) {
+        hilog.error(HILOG_DOMAIN_CODE, 'AdComponent',
+          `unbind interact failed, id: ${node.componentId}, err: ${e?.message}`);
+      }
+    });
+    hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `unbind interact nodes, size: ${this.interactNodes.length}`);
+    this.interactNodes = [];
+    this.interactTouchPoints.clear();
+  }
+
+  sendInteractVisibility(componentId, visible, phase) {
+    hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `sendInteractVisibility, componentId: ${componentId}, visible: ${visible}, phase: ${phase || ''}`);
+    const event = { componentId: componentId, visible: visible };
+    if (phase) {
+      event.phase = phase;
+    }
+    this.sendDataRequest(INTERACTION_SENSOR, 0, visible, event);
+  }
+
+  sendInteractionMountEvents() {
+    if (!this.hasInteract || !this.isAdRenderer) {
+      return;
+    }
+    this.interactComponentIds.forEach(id => {
+      if (!this.shouldNotifyComponent(id)) {
+        hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `INIT mount skip, id: ${id} not in lifecycleNotify`);
+        return;
+      }
+      hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `INIT mount interaction, id: ${id}, phase: appear`);
+      this.sendInteractVisibility(id, true, 'appear');
+    });
+  }
+
+  notifyComponentLifecycle(phase, componentIds) {
+    const visible = VISIBLE_LIFECYCLE_PHASES.includes(phase);
+    hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `notifyComponentLifecycle, phase: ${phase}, ids: ${componentIds?.length || 0}, lifecycleNotify: ${JSON.stringify(this.lifecycleNotify)}`);
+    if (!componentIds || componentIds.length === 0) {
+      if (this.lifecycleNotify) {
+        this.sendInteractVisibility('', visible, phase);
+      }
+      return;
+    }
+    const filteredIds = componentIds.filter(id => this.shouldNotifyComponent(id));
+    if (filteredIds.length === 0) {
+      hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `no componentId matched lifecycleNotify, phase: ${phase}, skip`);
+      return;
+    }
+    filteredIds.forEach(id => {
+      this.sendInteractVisibility(id, visible, phase);
+    });
+  }
+
+  shouldNotifyComponent(componentId) {
+    if (this.lifecycleNotify === true) {
+      return true;
+    }
+    if (Array.isArray(this.lifecycleNotify) && this.lifecycleNotify.length > 0) {
+      return this.lifecycleNotify.includes(componentId);
+    }
+    return false;
   }
 
   onColumnStateChange() {
@@ -725,29 +952,10 @@ class AdComponent extends ViewPU {
         const u = IMP;
         this.sendDataRequest(IMP, w, v);
       }
-      const interactionType = this.displayOptions?.interactionType;
-      if (type === TYPE_INTERACTION && SENSOR_INTERACTION_TYPES.includes(interactionType) && this.isAdRenderer) {
-        const event = {
-          interactionType: interactionType,
-          visible: v
-        };
-        this.sendDataRequest(INTERACTION_SENSOR, 0, v, event);
-      }
-    });
-    Column.onTouch((touchEvent) => {
-      this.onAdTouch(touchEvent);
     });
     globalThis.Gesture.create(GesturePriority.Parallel);
     TapGesture.create();
     TapGesture.onAction((event) => {
-      const type = this.displayOptions?.type;
-      if (type === TYPE_FEEDBACK) {
-        this.onFeedbackClick(event);
-        return;
-      }
-      if (type === TYPE_INTERACTION) {
-        return;
-      }
       hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onClick, type:${this.displayOptions?.isClickable}`);
       if (this.displayOptions?.isClickable && this.isAdRenderer) {
         const u = CLICK;
@@ -863,14 +1071,37 @@ class AdComponent extends ViewPU {
     try {
       const win = this.context?.windowStage.getMainWindowSync();
       win.on('windowStatusChange', (windowStatusType) => {
-        this.uiExtProxy?.send({
-          'type': 'windowStatusChange',
-          'windowStatusType': windowStatusType,
-        });
+        this.onWindowStatusChange(windowStatusType);
       });
     } catch (e) {
       hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `Failed to observe windowStatusChange. Code is ${e?.code}, message is ${e?.message}`);
     }
+  }
+
+  onWindowStatusChange(windowStatusType) {
+    this.uiExtProxy?.send({
+      'type': 'windowStatusChange',
+      'windowStatusType': windowStatusType,
+    });
+    if (!this.lifecycleNotify) {
+      return;
+    }
+    const phase = this.mapWindowStatusToPhase(windowStatusType);
+    if (phase === null) {
+      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `unknown windowStatusType: ${windowStatusType}, skip`);
+      return;
+    }
+    this.notifyComponentLifecycle(phase, this.interactComponentIds);
+  }
+
+  mapWindowStatusToPhase(windowStatusType) {
+    if (windowStatusType === WINDOW_STATUS_SHOWN) {
+      return 'foreground';
+    }
+    if (windowStatusType === WINDOW_STATUS_HIDDEN) {
+      return 'background';
+    }
+    return null;
   }
 
   unregisterWindowObserver() {
