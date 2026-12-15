@@ -16,7 +16,9 @@
 #ifndef ADSSERVICE_EXTENSION_CONTEXT_H
 #define ADSSERVICE_EXTENSION_CONTEXT_H
 
+#include "ability_connect_callback.h"
 #include "extension_context.h"
+#include "want.h"
 
 namespace OHOS {
 namespace AdsExtension {
@@ -28,6 +30,15 @@ class AdsServiceExtensionContext : public AbilityRuntime::ExtensionContext {
 public:
     AdsServiceExtensionContext() = default;
     virtual ~AdsServiceExtensionContext() = default;
+ 
+    /**
+     * @brief Connects to a service extension ability based on the given Want.
+     * @param want Indicates the Want containing capability info.
+     * @param connectCallback Indicates the AbilityConnectCallback to receive connect/disconnect notifications.
+     * @return Returns ERR_OK on success, others on failure.
+     */
+    virtual ErrCode ConnectAbility(
+        const AAFwk::Want &want, const sptr<AbilityRuntime::AbilityConnectCallback> &connectCallback);
 };
 }  // namespace AdsExtension
 }  // namespace OHOS
