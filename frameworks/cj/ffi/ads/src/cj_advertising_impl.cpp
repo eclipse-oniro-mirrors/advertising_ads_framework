@@ -202,13 +202,8 @@ int32_t CJAdvertisingImpl::loadAd(CAdRequestParams adParam, CAdOptions adOptions
     AdLoaderCallbackRef adLoaderCallbackRef;
     adLoaderCallbackRef.OnAdLoadSuccess = CJLambda::Create(callbackId.onLoadSuccess);
     adLoaderCallbackRef.OnAdLoadFailure = CJLambda::Create(callbackId.onLoadFailure);
-    auto* adLoadCallback = new (std::nothrow) AdLoadListenerCallback(adLoaderCallbackRef);
-    ErrCode errorCode =
-        AdLoadService::GetInstance()->LoadAd(requestRootString, optionRootString, adLoadCallback, LOAD_AD_TYPE);
-    if ((errorCode != 0) && (adLoadCallback != nullptr)) {
-        adLoadCallback->OnAdLoadFailure(errorCode, "failed");
-    }
-    return errorCode;
+    sptr<Cloud::IAdLoadCallback> adLoadCallback = new (std::nothrow) AdLoadListenerCallback(adLoaderCallbackRef);
+    return AdLoadService::GetInstance()->LoadAd(requestRootString, optionRootString, adLoadCallback, LOAD_AD_TYPE);
 }
 
 int32_t CJAdvertisingImpl::loadAdWithMultiSlots(CAdRequestParamsArr adParam,
@@ -240,13 +235,10 @@ int32_t CJAdvertisingImpl::loadAdWithMultiSlots(CAdRequestParamsArr adParam,
     MultiAdLoaderCallbackRef multiAdLoaderCallbackRef;
     multiAdLoaderCallbackRef.OnAdLoadSuccess = CJLambda::Create(callbackId.onLoadSuccess);
     multiAdLoaderCallbackRef.OnAdLoadFailure = CJLambda::Create(callbackId.onLoadFailure);
-    auto* multiAdLoadCallback = new (std::nothrow) AdLoadListenerCallback(multiAdLoaderCallbackRef);
-    ErrCode errCode = AdLoadService::GetInstance()->LoadAd(
+    sptr<Cloud::IAdLoadCallback> multiAdLoadCallback =
+        new (std::nothrow) AdLoadListenerCallback(multiAdLoaderCallbackRef);
+    return AdLoadService::GetInstance()->LoadAd(
         requestArrRootString, mulitOptionString, multiAdLoadCallback, LOAD_MULTI_AD_TYPE);
-    if ((errCode != 0) && (multiAdLoadCallback != nullptr)) {
-        multiAdLoadCallback->OnAdLoadFailure(errCode, "failed");
-    }
-    return errCode;
 }
 
 static std::string WaitAdBodyResult(std::future<std::pair<int32_t, std::string>> &future,
