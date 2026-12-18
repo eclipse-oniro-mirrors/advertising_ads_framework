@@ -19,6 +19,10 @@ class AdsServiceExtensionContext extends ExtensionContext {
   constructor(obj) {
     super(obj);
   }
+
+  connectAbility(want, options) {
+    return this.__context_impl__.connectAbility(want, options);
+  }
 }
 
 export default AdsServiceExtensionContext;

@@ -14,8 +14,27 @@
  */
 
 #include "adsservice_extension_context.h"
+#include "ad_hilog_wreapper.h"
+#include "connection_manager.h"
 
 namespace OHOS {
 namespace AdsExtension {
+ 
+ErrCode AdsServiceExtensionContext::ConnectAbility(
+    const AAFwk::Want &want, const sptr<AbilityRuntime::AbilityConnectCallback> &connectCallback)
+{
+    ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI, "AdsServiceExtensionContext::ConnectAbility called");
+    if (!connectCallback) {
+        ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+            "AdsServiceExtensionContext::ConnectAbility connectCallback is null");
+        return ERR_INVALID_VALUE;
+    }
+    ErrCode err = AbilityRuntime::ConnectionManager::GetInstance().ConnectAbility(token_, want, connectCallback);
+    if (err != ERR_OK) {
+        ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+            "AdsServiceExtensionContext::ConnectAbility failed, err=%{public}d", err);
+    }
+    return err;
+}
 }  // namespace AbilityRuntime
 }  // namespace OHOS
