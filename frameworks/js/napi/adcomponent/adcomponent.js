@@ -29,11 +29,12 @@ const CLICK = 2;
 const CLOSE = 3;
 const INTERACTION_TOUCH = 4;
 const INTERACTION_SENSOR = 5;
+const FEEDBACK_CLICK = 6;
+const COMPONENT_LIFECYCLE = 7;
 const CODE_SUCCESS = 200;
 const SPLASH = 1;
 const WINDOW_STATUS_SHOWN = 1;
 const WINDOW_STATUS_HIDDEN = 2;
-const VISIBLE_LIFECYCLE_PHASES = ['appear', 'foreground', 'connect', 'reuse', 'aboutToAppear'];
 const TYPE_MAIN = 'main';
 const INTERACT_BIND_RETRY_INTERVAL = 100;
 const INTERACT_BIND_MAX_RETRY = 3;
@@ -70,9 +71,9 @@ const EVENT_FIELD_BUILDERS = {
   [INTERACTION_SENSOR]: ({ fields, event }) => {
     fields.componentId = event.componentId;
     fields.visible = event.visible ? 'true' : 'false';
-    if (event.phase) {
-      fields.phase = event.phase;
-    }
+  },
+  [COMPONENT_LIFECYCLE]: ({ fields, event }) => {
+    fields.phase = event.phase;
   }
 };
 const AdMainCounterMap = new Map();
@@ -395,16 +396,12 @@ class AdComponent extends ViewPU {
     this.getConfigJsonData();
     this.getSuggestedCompHeight();
     this.registerWindowObserver();
-    if (this.lifecycleNotify) {
-      this.notifyComponentLifecycle('aboutToAppear');
-    }
+    this.notifyComponentLifecycle('aboutToAppear');
   }
 
   async aboutToDisappear() {
     hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent aboutToDisappear.`);
-    if (this.lifecycleNotify) {
-      this.notifyComponentLifecycle('aboutToDisappear', this.interactComponentIds);
-    }
+    this.notifyComponentLifecycle('aboutToDisappear');
     this.unbindInteractNodes();
     this.clearMainAdCounter();
     this.unregisterWindowObserver();
@@ -489,9 +486,7 @@ class AdComponent extends ViewPU {
     AdConnectionManager.connection = this.context?.connectServiceExtensionAbility(a1, {
       onConnect: (b1, c1) => {
         hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onConnect success.`);
-        if (this.lifecycleNotify) {
-          this.notifyComponentLifecycle('connect');
-        }
+        this.notifyComponentLifecycle('connect');
         if (c1 === null) {
           hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onConnect remote is null.`);
           return;
@@ -503,9 +498,7 @@ class AdComponent extends ViewPU {
       },
       onDisconnect: () => {
         hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onDisconnect`);
-        if (this.lifecycleNotify) {
-          this.notifyComponentLifecycle('disconnect');
-        }
+        this.notifyComponentLifecycle('disconnect');
         AdConnectionManager.connection = -1;
       },
       onFailed: () => {
@@ -721,7 +714,7 @@ class AdComponent extends ViewPU {
   parseInteractComponentIds() {
     this.interactComponentIds = [];
     this.hasInteract = false;
-    this.lifecycleNotify = false;
+    this.lifecycleNotify = this.displayOptions?.lifecycleNotify === true;
     const groupList = this.parseInteractGroups(this.displayOptions?.interact);
     if (groupList === null) {
       return;
@@ -730,37 +723,7 @@ class AdComponent extends ViewPU {
     groupList.forEach(group => this.collectGroupIds(group, idSet));
     this.interactComponentIds = Array.from(idSet);
     this.hasInteract = this.interactComponentIds.length > 0;
-    this.lifecycleNotify = this.parseLifecycleNotify(groupList);
     hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `parseInteract done, size: ${this.interactComponentIds.length}, lifecycleNotify: ${this.lifecycleNotify}`);
-  }
-
-  parseLifecycleNotify(groupList) {
-    let result = false;
-    for (const group of groupList) {
-      if (!group || typeof group !== 'object' || Array.isArray(group)) {
-        continue;
-      }
-      const val = group.lifecycleNotify;
-      if (val === true) {
-        result = true;
-        continue;
-      }
-      if (result === true) {
-        continue;
-      }
-      if (Array.isArray(val) && val.length > 0) {
-        const ids = val.filter(id => typeof id === 'string' && id.length > 0);
-        if (ids.length === 0) {
-          continue;
-        }
-        if (Array.isArray(result)) {
-          result = Array.from(new Set([...result, ...ids]));
-        } else {
-          result = ids;
-        }
-      }
-    }
-    return result;
   }
   
   parseInteractGroups(interact) {
@@ -849,10 +812,8 @@ class AdComponent extends ViewPU {
         return;
       }
       commonEvent.setOnTouch((touchEvent) => this.onInteractTouch(id, touchEvent));
-      if (this.shouldNotifyComponent(id)) {
-        commonEvent.setOnAppear(() => this.sendInteractVisibility(id, true, 'appear'));
-        commonEvent.setOnDisappear(() => this.sendInteractVisibility(id, false, 'disappear'));
-      }
+      commonEvent.setOnAppear(() => this.sendInteractVisibility(id, true));
+      commonEvent.setOnDisappear(() => this.sendInteractVisibility(id, false));
       this.interactNodes.push({ componentId: id, commonEvent: commonEvent });
       hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `bind interact node, id: ${id}`);
     });
@@ -875,10 +836,8 @@ class AdComponent extends ViewPU {
     this.interactNodes.forEach(node => {
       try {
         node.commonEvent.setOnTouch(undefined);
-        if (this.shouldNotifyComponent(node.componentId)) {
-          node.commonEvent.setOnAppear(undefined);
-          node.commonEvent.setOnDisappear(undefined);
-        }
+        node.commonEvent.setOnAppear(undefined);
+        node.commonEvent.setOnDisappear(undefined);
       } catch (e) {
         hilog.error(HILOG_DOMAIN_CODE, 'AdComponent',
           `unbind interact failed, id: ${node.componentId}, err: ${e?.message}`);
@@ -889,12 +848,10 @@ class AdComponent extends ViewPU {
     this.interactTouchPoints.clear();
   }
 
-  sendInteractVisibility(componentId, visible, phase) {
-    hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `sendInteractVisibility, componentId: ${componentId}, visible: ${visible}, phase: ${phase || ''}`);
+  sendInteractVisibility(componentId, visible) {
+    hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent',
+      `sendInteractVisibility, componentId: ${componentId}, visible: ${visible}`);
     const event = { componentId: componentId, visible: visible };
-    if (phase) {
-      event.phase = phase;
-    }
     this.sendDataRequest(INTERACTION_SENSOR, 0, visible, event);
   }
 
@@ -903,42 +860,19 @@ class AdComponent extends ViewPU {
       return;
     }
     this.interactComponentIds.forEach(id => {
-      if (!this.shouldNotifyComponent(id)) {
-        hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `INIT mount skip, id: ${id} not in lifecycleNotify`);
-        return;
-      }
       hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `INIT mount interaction, id: ${id}, phase: appear`);
-      this.sendInteractVisibility(id, true, 'appear');
+      this.sendInteractVisibility(id, true);
     });
   }
 
-  notifyComponentLifecycle(phase, componentIds) {
-    const visible = VISIBLE_LIFECYCLE_PHASES.includes(phase);
-    hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `notifyComponentLifecycle, phase: ${phase}, ids: ${componentIds?.length || 0}, lifecycleNotify: ${JSON.stringify(this.lifecycleNotify)}`);
-    if (!componentIds || componentIds.length === 0) {
-      if (this.lifecycleNotify) {
-        this.sendInteractVisibility('', visible, phase);
-      }
+  notifyComponentLifecycle(phase) {
+    hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `notifyComponentLifecycle, phase: ${phase}, lifecycleNotify: ${JSON.stringify(this.lifecycleNotify)}`);
+    if (!this.lifecycleNotify) {
+      hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `lifecycleNotify off, skip phase: ${phase}`);
       return;
     }
-    const filteredIds = componentIds.filter(id => this.shouldNotifyComponent(id));
-    if (filteredIds.length === 0) {
-      hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `no componentId matched lifecycleNotify, phase: ${phase}, skip`);
-      return;
-    }
-    filteredIds.forEach(id => {
-      this.sendInteractVisibility(id, visible, phase);
-    });
-  }
-
-  shouldNotifyComponent(componentId) {
-    if (this.lifecycleNotify === true) {
-      return true;
-    }
-    if (Array.isArray(this.lifecycleNotify) && this.lifecycleNotify.length > 0) {
-      return this.lifecycleNotify.includes(componentId);
-    }
-    return false;
+    const event = { phase: phase };
+    this.sendDataRequest(COMPONENT_LIFECYCLE, 0, false, event);
   }
 
   onColumnStateChange() {
@@ -1091,7 +1025,7 @@ class AdComponent extends ViewPU {
       hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `unknown windowStatusType: ${windowStatusType}, skip`);
       return;
     }
-    this.notifyComponentLifecycle(phase, this.interactComponentIds);
+    this.notifyComponentLifecycle(phase);
   }
 
   mapWindowStatusToPhase(windowStatusType) {
