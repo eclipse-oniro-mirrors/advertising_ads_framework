@@ -350,7 +350,7 @@ class AdComponent extends ViewPU {
   async sendDataRequest(u, ratio = 0, visible = false, event = null) {
     hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent sendDataRequest: ${u}`);
     const y = this.createRpcData(u, ratio, visible, event);
-    if (!AdConnectionManager.remoteObj || !y) {
+    if (AdConnectionManager.connection === -1 || !AdConnectionManager.remoteObj || !y) {
       hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', 'AdComponent reconnet');
       this.eventQueue.push({ u, ratio, visible, event });
       if (!this.isReconnecting) {
@@ -500,10 +500,12 @@ class AdComponent extends ViewPU {
         hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onDisconnect`);
         this.notifyComponentLifecycle('disconnect');
         AdConnectionManager.connection = -1;
+        AdConnectionManager.remoteObj = null;
       },
       onFailed: () => {
         hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onFailed`);
         AdConnectionManager.connection = -1;
+        AdConnectionManager.remoteObj = null;
       }
     });
     hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent connectServiceExtAbility result: ${AdConnectionManager.connection}`);
@@ -530,28 +532,21 @@ class AdComponent extends ViewPU {
         AdConnectionManager.remoteObj = c1;
         AdConnectionManager.connectCount++;
         await this.sendDataRequest(INIT);
-        while (this.eventQueue.length > 0) {
-          const event = this.eventQueue.shift();
-          await this.sendDataRequest(
-            event.u,
-            event.ratio,
-            event.visible,
-            event.event
-          );
-          hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `sendDataRequest pendingEvent: ${event.u}`);
-        }
+        await this.flushPendingEvents();
         this.isReconnecting = false;
         hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `sendDataRequest pendingEvent done`);
       },
       onDisconnect: () => {
         hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onDisconnect`);
         AdConnectionManager.connection = -1;
+        AdConnectionManager.remoteObj = null;
         this.isReconnecting = false;
         this.eventQueue = [];
       },
       onFailed: (code) => {
         hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent onFailed`);
         AdConnectionManager.connection = -1;
+        AdConnectionManager.remoteObj = null;
         this.isReconnecting = false;
         this.eventQueue = [];
         let t;
@@ -562,11 +557,25 @@ class AdComponent extends ViewPU {
     hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent reconnectServiceExtAbility result: ${AdConnectionManager.connection}`);
   }
 
+  async flushPendingEvents() {
+    while (this.eventQueue.length > 0) {
+      const event = this.eventQueue.shift();
+      await this.sendDataRequest(
+        event.u,
+        event.ratio,
+        event.visible,
+        event.event
+      );
+      hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `sendDataRequest pendingEvent: ${event.u}`);
+    }
+  }
+
+
 
   disconnectServiceExtAbility() {
     hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent disconnectServiceExtAbility`);
     if (AdConnectionManager.connection === -1) {
-      AdConnectionManager.reset();
+      this.uiExtProxy = null;
       hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', 'already disconnect');
       return;
     }
@@ -574,18 +583,22 @@ class AdComponent extends ViewPU {
     AdConnectionManager.connectCount = Math.max(0, AdConnectionManager.connectCount - 1);
     hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `connectCount after decrement: ${AdConnectionManager.connectCount}`);
 
+    if (AdConnectionManager.connectCount > 0) {
+      this.uiExtProxy = null;
+      hilog.info(HILOG_DOMAIN_CODE, 'AdComponent',
+        `connectCount=${AdConnectionManager.connectCount}>0, keep system connection`);
+      return;
+    }
+
     this.context?.disconnectServiceExtensionAbility(AdConnectionManager.connection).then(() => {
       hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent disconnectServiceExtAbility success.`);
     }).catch((f1) => {
       hilog.error(HILOG_DOMAIN_CODE, 'AdComponent',
         `AdComponent disconnectAbility failed. code: ${f1.code}, message : ${f1.message}`);
     }).finally(() => {
-      if (AdConnectionManager.connectCount <= 0) {
-        AdConnectionManager.reset();
-        hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', 'connectCount=0, reset connection manager');
-      }
-      AdConnectionManager.connection = -1;
+      AdConnectionManager.reset();
       this.uiExtProxy = null;
+      hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', 'connectCount=0, reset connection manager');
     });
   }
 
