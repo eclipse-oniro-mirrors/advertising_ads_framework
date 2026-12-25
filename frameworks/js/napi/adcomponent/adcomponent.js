@@ -19,6 +19,7 @@ let configPolicy = globalThis.requireNapi('configPolicy');
 let LightWeightMap = globalThis.requireNapi('util.LightWeightMap');
 let rpc = globalThis.requireNapi('rpc');
 let util = globalThis.requireNapi('util');
+let commonEventManager = globalThis.requireNapi('commonEventManager');
 const READ_FILE_BUFFER_SIZE = 4096;
 const HILOG_DOMAIN_CODE = 65280;
 const DEFAULT_MIN_SHOW_RATIO = 50;
@@ -36,6 +37,10 @@ const SPLASH = 1;
 const WINDOW_STATUS_SHOWN = 1;
 const WINDOW_STATUS_HIDDEN = 2;
 const TYPE_MAIN = 'main';
+const RECENT_EVENT_NAME = 'RECENT_EVENT';
+const RECENT_EVENT_PUBLISHER = 'com.ohos.sceneboard';
+const RECENT_EVENT_ENTER = 'ENTER_RECENT';
+const RECENT_EVENT_START_SCENE = 'START_SCENE_FROM_RECENT';
 const INTERACT_BIND_RETRY_INTERVAL = 100;
 const INTERACT_BIND_MAX_RETRY = 3;
 const INTERACT_POINT_MAX_COUNT = 100;
@@ -142,6 +147,7 @@ class AdComponent extends ViewPU {
     this.stateCallbackStub = null;
     this.isReconnecting = false;
     this.eventQueue = [];
+    this.recentEventSubscriber = null;
     this.interactComponentIds = [];
     this.hasInteract = false;
     this.interactNodes = [];
@@ -396,6 +402,7 @@ class AdComponent extends ViewPU {
     this.getConfigJsonData();
     this.getSuggestedCompHeight();
     this.registerWindowObserver();
+    this.registerRecentEventObserver();
     this.notifyComponentLifecycle('aboutToAppear');
   }
 
@@ -405,6 +412,7 @@ class AdComponent extends ViewPU {
     this.unbindInteractNodes();
     this.clearMainAdCounter();
     this.unregisterWindowObserver();
+    this.unregisterRecentEventObserver();
     hilog.debug(HILOG_DOMAIN_CODE, 'AdComponent', `AdComponent aboutToDisappear connection:${AdConnectionManager.connection}`);
     if (this.isAdRenderer) {
       await this.sendDataRequest(CLOSE);
@@ -1018,37 +1026,14 @@ class AdComponent extends ViewPU {
     try {
       const win = this.context?.windowStage.getMainWindowSync();
       win.on('windowStatusChange', (windowStatusType) => {
-        this.onWindowStatusChange(windowStatusType);
+        this.uiExtProxy?.send({
+          'type': 'windowStatusChange',
+          'windowStatusType': windowStatusType,
+        });
       });
     } catch (e) {
       hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `Failed to observe windowStatusChange. Code is ${e?.code}, message is ${e?.message}`);
     }
-  }
-
-  onWindowStatusChange(windowStatusType) {
-    this.uiExtProxy?.send({
-      'type': 'windowStatusChange',
-      'windowStatusType': windowStatusType,
-    });
-    if (!this.lifecycleNotify) {
-      return;
-    }
-    const phase = this.mapWindowStatusToPhase(windowStatusType);
-    if (phase === null) {
-      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `unknown windowStatusType: ${windowStatusType}, skip`);
-      return;
-    }
-    this.notifyComponentLifecycle(phase);
-  }
-
-  mapWindowStatusToPhase(windowStatusType) {
-    if (windowStatusType === WINDOW_STATUS_SHOWN) {
-      return 'foreground';
-    }
-    if (windowStatusType === WINDOW_STATUS_HIDDEN) {
-      return 'background';
-    }
-    return null;
   }
 
   unregisterWindowObserver() {
@@ -1057,6 +1042,68 @@ class AdComponent extends ViewPU {
       win.off('windowStatusChange');
     } catch (e) {
       hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `Failed to off observe windowStatusChange. Code is ${e?.code}, message is ${e?.message}`);
+    }
+  }
+
+  registerRecentEventObserver() {
+    if (!commonEventManager) {
+      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `commonEventManager unavailable, skip RECENT_EVENT`);
+      return;
+    }
+    this.unregisterRecentEventObserver();
+    let subscribeInfo = {
+      events: [RECENT_EVENT_NAME],
+      publisherBundleName: RECENT_EVENT_PUBLISHER,
+    };
+    try {
+      commonEventManager.createSubscriber(subscribeInfo, this.onCreateSubscriber.bind(this));
+    } catch (e) {
+      hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `Failed to observe RECENT_EVENT. Code is ${e?.code}, message is ${e?.message}`);
+    }
+  }
+
+  onCreateSubscriber(err, subscriber) {
+    if (err || !subscriber) {
+      hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `createSubscriber RECENT_EVENT failed: ${err?.message}`);
+      return;
+    }
+    this.recentEventSubscriber = subscriber;
+    try {
+      commonEventManager.subscribe(subscriber, this.onRecentEvent.bind(this));
+      hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `RECENT_EVENT subscriber registered`);
+    } catch (e) {
+      hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `subscribe RECENT_EVENT failed: ${e?.message}`);
+    }
+  }
+
+  onRecentEvent(err, data) {
+    if (err || !data) {
+      hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `RECENT_EVENT callback err: ${err?.message}`);
+      return;
+    }
+    hilog.info(HILOG_DOMAIN_CODE, 'AdComponent', `RECENT_EVENT data: ${data?.data}`);
+    if (data?.data === RECENT_EVENT_ENTER) {
+      this.notifyComponentLifecycle('background');
+    } else if (data?.data === RECENT_EVENT_START_SCENE) {
+      this.notifyComponentLifecycle('foreground');
+    }
+  }
+
+  unregisterRecentEventObserver() {
+    if (!commonEventManager || !this.recentEventSubscriber) {
+      return;
+    }
+    try {
+      commonEventManager.unsubscribe(this.recentEventSubscriber, this.onUnsubscribeDone.bind(this));
+    } catch (e) {
+      hilog.error(HILOG_DOMAIN_CODE, 'AdComponent', `Failed to off observe RECENT_EVENT. Code is ${e?.code}, message is ${e?.message}`);
+    }
+    this.recentEventSubscriber = null;
+  }
+
+  onUnsubscribeDone(err) {
+    if (err) {
+      hilog.warn(HILOG_DOMAIN_CODE, 'AdComponent', `unsubscribe RECENT_EVENT failed: ${err?.message}`);
     }
   }
 
