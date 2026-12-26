@@ -37,7 +37,16 @@ public:
      * @param connectCallback Indicates the AbilityConnectCallback to receive connect/disconnect notifications.
      * @return Returns ERR_OK on success, others on failure.
      */
-    virtual ErrCode ConnectAbility(
+    virtual ErrCode ConnectServiceExtensionAbility(
+        const AAFwk::Want &want, const sptr<AbilityRuntime::AbilityConnectCallback> &connectCallback);
+ 
+    /**
+     * @brief Disconnects from a service extension ability.
+     * @param want Indicates the Want used to connect.
+     * @param connectCallback Indicates the AbilityConnectCallback used to connect.
+     * @return Returns ERR_OK on success, others on failure.
+     */
+    virtual ErrCode DisconnectServiceExtensionAbility(
         const AAFwk::Want &want, const sptr<AbilityRuntime::AbilityConnectCallback> &connectCallback);
 };
 }  // namespace AdsExtension

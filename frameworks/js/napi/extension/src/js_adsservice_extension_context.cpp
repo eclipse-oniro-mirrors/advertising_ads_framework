@@ -21,6 +21,7 @@
 #include "ipc_skeleton.h"
 #include "want.h"
 #include "napi_common_want.h"
+#include "napi_common_util.h"
 #include "napi_remote_object.h"
 #include "ability_manager_errors.h"
 
@@ -71,7 +72,7 @@ public:
         std::unique_ptr<JsAdsServiceExtensionContext>(static_cast<JsAdsServiceExtensionContext*>(data));
     }
  
-    napi_value ConnectAbility(napi_env env, size_t argc, napi_value* argv)
+    napi_value ConnectServiceExtensionAbility(napi_env env, size_t argc, napi_value* argv)
     {
         ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI, "JsAdsServiceExtensionContext::ConnectAbility called");
         if (argc < ARGC_TWO) {
@@ -97,7 +98,7 @@ public:
         }
         sptr<AdsServiceExtensionConnection> connection = new AdsServiceExtensionConnection(env);
         connection->SetJsConnectionObject(argv[1]);
-        ErrCode err = context->ConnectAbility(want, connection);
+        ErrCode err = context->ConnectServiceExtensionAbility(want, connection);
         if (err != ERR_OK) {
             ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI, "ConnectAbility: connect failed, err=%{public}d", err);
             connection->CallJsFailed(err);
@@ -106,17 +107,105 @@ public:
         return CreateJsValue(env, err);
     }
 
+    napi_value DisconnectServiceExtensionAbility(napi_env env, size_t argc, napi_value* argv)
+    {
+        ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+            "JsAdsServiceExtensionContext::DisconnectServiceExtensionAbility called");
+        if (argc < ARGC_ONE) {
+            ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+                "DisconnectServiceExtensionAbility: not enough params");
+            napi_throw(env, CreateJsError(env, ERR_INVALID_VALUE,
+                "DisconnectServiceExtensionAbility: not enough params"));
+            return nullptr;
+        }
+        int64_t connectId = -1;
+        if (!AppExecFwk::UnwrapInt64FromJS2(env, argv[0], connectId)) {
+            ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+                "DisconnectServiceExtensionAbility: parse connectId failed");
+            napi_throw(env, CreateJsError(env, ERR_INVALID_VALUE,
+                "DisconnectServiceExtensionAbility: connectId must be a number"));
+            return nullptr;
+        }
+        AAFwk::Want want;
+        sptr<AdsServiceExtensionConnection> connection = TakeConnection(connectId, want);
+        auto innerErrCode = std::make_shared<ErrCode>(ERR_OK);
+        auto execute = BuildDisconnectExecute(want, connection, innerErrCode);
+        auto complete = BuildDisconnectComplete(connection, innerErrCode);
+        napi_value lastParam = (argc >= ARGC_TWO) ? argv[1] : nullptr;
+        napi_value result = nullptr;
+        NapiAsyncTask::Schedule("JsAdsServiceExtensionContext::DisconnectServiceExtensionAbility",
+            env, CreateAsyncTaskWithLastParam(env, lastParam, std::move(execute), std::move(complete), &result));
+        return result;
+    }
+
 private:
+    sptr<AdsServiceExtensionConnection> TakeConnection(int64_t connectId, AAFwk::Want& want)
+    {
+        std::lock_guard<std::recursive_mutex> lock(connectionsLock_);
+        auto iter = connections_.find(connectId);
+        if (iter == connections_.end()) {
+            ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+                "DisconnectServiceExtensionAbility: connection not found, id=%{public}" PRId64, connectId);
+            return nullptr;
+        }
+        want = iter->second.first;
+        sptr<AdsServiceExtensionConnection> connection = iter->second.second;
+        connections_.erase(iter);
+        return connection;
+    }
+ 
+    NapiAsyncTask::ExecuteCallback BuildDisconnectExecute(const AAFwk::Want& want,
+        const sptr<AdsServiceExtensionConnection>& connection, std::shared_ptr<ErrCode> innerErrCode)
+    {
+        return [weak = context_, want, connection, innerErrCode]() {
+            auto ctx = weak.lock();
+            if (!ctx || !connection) {
+                ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+                    "DisconnectServiceExtensionAbility: ctx or connection is null");
+                *innerErrCode = ERR_INVALID_VALUE;
+                return;
+            }
+            *innerErrCode = ctx->DisconnectServiceExtensionAbility(want, connection);
+        };
+    }
+ 
+    NapiAsyncTask::CompleteCallback BuildDisconnectComplete(
+        const sptr<AdsServiceExtensionConnection>& connection, std::shared_ptr<ErrCode> innerErrCode)
+    {
+        return [connection, innerErrCode](napi_env env, NapiAsyncTask& task, int32_t status) {
+            HandleScope handleScope(env);
+            if (*innerErrCode == ERR_OK) {
+                task.ResolveWithNoError(env, CreateJsUndefined(env));
+            } else {
+                task.Reject(env, CreateJsError(env, *innerErrCode, "disconnect failed"));
+            }
+            if (connection) {
+                connection->RemoveConnectionObject();
+            }
+        };
+    }
+ 
     std::weak_ptr<AdsServiceExtensionContext> context_;
+    std::recursive_mutex connectionsLock_;
+    std::map<int64_t, std::pair<AAFwk::Want, sptr<AdsServiceExtensionConnection>>> connections_;
 };
  
-napi_value JsConnectAbility(napi_env env, napi_callback_info info)
+napi_value JsConnectServiceExtensionAbility(napi_env env, napi_callback_info info)
 {
     size_t argc = ARGC_MAX_COUNT;
     napi_value argv[ARGC_MAX_COUNT] = {nullptr};
     void* data = GetCbInfoFromCallbackInfo(env, info, &argc, argv);
     auto me = static_cast<JsAdsServiceExtensionContext*>(data);
-    return (me != nullptr) ? me->ConnectAbility(env, argc, argv) : nullptr;
+    return (me != nullptr) ? me->ConnectServiceExtensionAbility(env, argc, argv) : nullptr;
+}
+
+napi_value JsDisconnectServiceExtensionAbility(napi_env env, napi_callback_info info)
+{
+    size_t argc = ARGC_MAX_COUNT;
+    napi_value argv[ARGC_MAX_COUNT] = {nullptr};
+    void* data = GetCbInfoFromCallbackInfo(env, info, &argc, argv);
+    auto me = static_cast<JsAdsServiceExtensionContext*>(data);
+    return (me != nullptr) ? me->DisconnectServiceExtensionAbility(env, argc, argv) : nullptr;
 }
 } // namespace
 
@@ -141,7 +230,10 @@ napi_value CreateJsAdsServiceExtensionContext(
 
     // 新增：绑定自定义方法到 JS 对象
     const char *moduleName = "AdsServiceExtensionContext";
-    BindNativeFunction(env, object, "connectAbility", moduleName, JsConnectAbility);
+    BindNativeFunction(env, object, "connectServiceExtensionAbility",
+        moduleName, JsConnectServiceExtensionAbility);
+    BindNativeFunction(env, object, "disconnectServiceExtensionAbility",
+        moduleName, JsDisconnectServiceExtensionAbility);
 
     // 将 object 逃逸出当前 scope，使其在父 scope 中可用
     napi_value escapedObject = nullptr;

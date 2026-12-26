@@ -20,8 +20,12 @@ class AdsServiceExtensionContext extends ExtensionContext {
     super(obj);
   }
 
-  connectAbility(want, options) {
-    return this.__context_impl__.connectAbility(want, options);
+  connectServiceExtensionAbility(want, options) {
+    return this.__context_impl__.connectServiceExtensionAbility(want, options);
+  }
+ 
+  disconnectServiceExtensionAbility(connectId) {
+    return this.__context_impl__.disconnectServiceExtensionAbility(connectId);
   }
 }
 
