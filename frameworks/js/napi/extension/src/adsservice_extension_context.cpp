@@ -20,7 +20,7 @@
 namespace OHOS {
 namespace AdsExtension {
  
-ErrCode AdsServiceExtensionContext::ConnectAbility(
+ErrCode AdsServiceExtensionContext::ConnectServiceExtensionAbility(
     const AAFwk::Want &want, const sptr<AbilityRuntime::AbilityConnectCallback> &connectCallback)
 {
     ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI, "AdsServiceExtensionContext::ConnectAbility called");
@@ -33,6 +33,23 @@ ErrCode AdsServiceExtensionContext::ConnectAbility(
     if (err != ERR_OK) {
         ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
             "AdsServiceExtensionContext::ConnectAbility failed, err=%{public}d", err);
+    }
+    return err;
+}
+
+ErrCode AdsServiceExtensionContext::DisconnectServiceExtensionAbility(
+    const AAFwk::Want &want, const sptr<AbilityRuntime::AbilityConnectCallback> &connectCallback)
+{
+    ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI, "AdsServiceExtensionContext::DisconnectServiceExtensionAbility called");
+    if (!connectCallback) {
+        ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+            "AdsServiceExtensionContext::DisconnectServiceExtensionAbility connectCallback is null");
+        return ERR_INVALID_VALUE;
+    }
+    ErrCode err = AbilityRuntime::ConnectionManager::GetInstance().DisconnectAbility(token_, want, connectCallback);
+    if (err != ERR_OK) {
+        ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI,
+            "AdsServiceExtensionContext::DisconnectServiceExtensionAbility failed, err=%{public}d", err);
     }
     return err;
 }
