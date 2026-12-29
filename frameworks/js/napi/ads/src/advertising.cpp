@@ -620,6 +620,27 @@ bool ParseJSCallback(const napi_env &env, const napi_value &argv, AdJSCallback &
         GetNamedFunction(env, argv, "onAdLoadSuccess", callback.onAdLoadSuccess);
 }
 
+bool ParseLoadAdOptions(napi_env env, napi_value optionArg, std::string &optionString)
+{
+    cJSON *optionRoot = cJSON_CreateObject();
+    if (optionRoot == nullptr) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "cJSON_CreateObject failed for optionRoot");
+        return false;
+    }
+    if (ParseObjectFromJs(env, optionArg, optionRoot) == nullptr) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "ParseAdOptionsByLoadAd failed");
+        cJSON_Delete(optionRoot);
+        return false;
+    }
+    optionString = DEFAULT_JSON_STR;
+    if (optionRoot->child != nullptr) {
+        optionString = AdJsonUtil::ToString(optionRoot);
+    }
+    ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI, "optionRootString is: %{private}s", optionString.c_str());
+    cJSON_Delete(optionRoot);
+    return true;
+}
+
 napi_value ParseContextForLoadAd(napi_env env, napi_callback_info info, AdvertisingRequestContext *context)
 {
     size_t argc = AD_LOADER_PARA;
@@ -646,26 +667,15 @@ napi_value ParseContextForLoadAd(napi_env env, napi_callback_info info, Advertis
     cJSON_Delete(requestRoot);
     context->requestString = requestRootString;
     // argv[1]
-    cJSON *optionRoot = cJSON_CreateObject();
-    if (optionRoot == nullptr) {
-        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "cJSON_CreateObject failed for optionRoot");
+    if (!ParseLoadAdOptions(env, argv[MultiSlotsParamPos::PARAM_OPTION], context->optionString)) {
         return NapiGetNull(env);
     }
-    if (ParseObjectFromJs(env, argv[MultiSlotsParamPos::PARAM_OPTION], optionRoot) == nullptr) {
-        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "ParseAdOptionsByLoadAd failed");
-        cJSON_Delete(optionRoot);
-        return NapiGetNull(env);
-    }
-    std::string optionRootString = DEFAULT_JSON_STR;
-    if (optionRoot->child != nullptr) {
-        optionRootString = AdJsonUtil::ToString(optionRoot);
-    }
-    ADS_HILOGI(OHOS::Cloud::ADS_MODULE_JS_NAPI, "optionRootString is: %{private}s", optionRootString.c_str());
-    cJSON_Delete(optionRoot);
-    context->optionString = optionRootString;
     // argv[2]
     AdJSCallback callback;
-    ParseJSCallback(env, argv[MultiSlotsParamPos::PARAM_CALLBACK], callback);
+    if (!ParseJSCallback(env, argv[MultiSlotsParamPos::PARAM_CALLBACK], callback)) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "ParseJSCallback failed for loadAd");
+        return NapiGetNull(env);
+    }
     context->adLoadCallback = new (std::nothrow) AdLoadListenerCallback(env, callback); // 2 params
     if (context->adLoadCallback == nullptr) {
         ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "create AdLoadListenerCallback failed");
@@ -749,8 +759,15 @@ napi_value Advertising::ParseContextForMultiSlots(napi_env env, napi_callback_in
     if (!ParseMultiSlotsOption(env, argv, argc, context)) {
         return NapiGetNull(env);
     }
+    if (argc <= MultiSlotsParamPos::PARAM_CALLBACK) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "wrong number of callback arguments");
+        return NapiGetNull(env);
+    }
     AdJSCallback callback;
-    ParseJSCallback(env, argv[MultiSlotsParamPos::PARAM_CALLBACK], callback);
+    if (!ParseJSCallback(env, argv[MultiSlotsParamPos::PARAM_CALLBACK], callback)) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "ParseJSCallback failed for loadAdWithMultiSlots");
+        return NapiGetNull(env);
+    }
     context->mulitAdLoadCallback = new (std::nothrow) AdLoadListenerCallback(env, callback);
     if (context->mulitAdLoadCallback == nullptr) {
         ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "create AdLoadListenerCallback failed");
@@ -891,7 +908,7 @@ napi_value ParseAdRequestBodyParms(napi_env env, napi_callback_info info, GetAdR
     if (optionsObject->child != nullptr) {
         optionString = AdJsonUtil::ToString(optionsObject);
     }
-    ADS_HILOGD(OHOS::Cloud::ADS_MODULE_JS_NAPI, "reuqest body option is: %{public}s", optionString.c_str());
+    ADS_HILOGD(OHOS::Cloud::ADS_MODULE_JS_NAPI, "reuqest body option is: %{private}s", optionString.c_str());
     cJSON_Delete(optionsObject);
     context->option = optionString;
     return NapiGetNull(env);

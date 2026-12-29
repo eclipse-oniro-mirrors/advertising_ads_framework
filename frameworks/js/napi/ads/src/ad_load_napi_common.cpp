@@ -152,8 +152,16 @@ void UvQueneWorkOnAdLoadMultiSlotsSuccess(uv_work_t *work, int status)
     napi_value undefined = nullptr;
     napi_get_undefined(data->env, &undefined);
     napi_value onAdLoadMultiSlotsSuccessFunc = nullptr;
+    napi_status refStatus = napi_get_reference_value(data->env, data->callback.onAdLoadSuccess,
+        &onAdLoadMultiSlotsSuccessFunc);
+    if (refStatus != napi_ok || onAdLoadMultiSlotsSuccessFunc == nullptr) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "Failed to get reference value, callback may be invalid");
+        napi_close_handle_scope(data->env, scope);
+        delete data;
+        delete work;
+        return;
+    }
     napi_value resultOut = nullptr;
-    napi_get_reference_value(data->env, data->callback.onAdLoadSuccess, &onAdLoadMultiSlotsSuccessFunc);
     napi_call_function(data->env, undefined, onAdLoadMultiSlotsSuccessFunc, 1, &result, &resultOut);
     napi_close_handle_scope(data->env, scope);
     delete data;
@@ -189,8 +197,16 @@ void UvQueneWorkOnAdLoadFailed(uv_work_t *work, int status)
     napi_value undefined = nullptr;
     napi_get_undefined(data->env, &undefined);
     napi_value onAdLoadFailedFunc = nullptr;
+    napi_status refStatus = napi_get_reference_value(data->env, data->callback.onAdLoadFailure,
+        &onAdLoadFailedFunc);
+    if (refStatus != napi_ok || onAdLoadFailedFunc == nullptr) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "Failed to get reference value, callback may be invalid");
+        napi_close_handle_scope(data->env, scope);
+        delete data;
+        delete work;
+        return;
+    }
     napi_value resultOut = nullptr;
-    napi_get_reference_value(data->env, data->callback.onAdLoadFailure, &onAdLoadFailedFunc);
     napi_call_function(data->env, undefined, onAdLoadFailedFunc, 2, results, &resultOut); // 2 params
     napi_close_handle_scope(data->env, scope);
     delete data;
