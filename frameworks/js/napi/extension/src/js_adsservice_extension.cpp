@@ -151,7 +151,11 @@ void JsAdsServiceExtension::BindContext(napi_env env, napi_value obj)
     ADS_HILOGD(OHOS::Cloud::ADS_MODULE_JS_NAPI, "JsAdsServiceExtension::BindContext");
     // 创建 HandleScope 管理
     napi_handle_scope scope;
-    napi_open_handle_scope(env_, &scope);
+    napi_status status = napi_open_handle_scope(env_, &scope);
+    if (status != napi_ok) {
+        ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI, "BindContext Failed to open handle scope");
+        return;
+    }
 
     napi_value contextObj = CreateJsAdsServiceExtensionContext(env_, context);
     auto shellContextRef = jsRuntime_.LoadSystemModule("advertising.AdsServiceExtensionContext", &contextObj, ARGC_ONE);
@@ -161,14 +165,14 @@ void JsAdsServiceExtension::BindContext(napi_env env, napi_value obj)
         return;
     }
     contextObj = shellContextRef->GetNapiValue();
-    context->Bind(jsRuntime_, shellContextRef.release());
-    napi_set_named_property(env_, obj, "context", contextObj);
-
     if (!contextObj) {
         ADS_HILOGE(OHOS::Cloud::ADS_MODULE_JS_NAPI, "Failed to get adsservice extension native object");
         napi_close_handle_scope(env_, scope);
         return;
     }
+    context->Bind(jsRuntime_, shellContextRef.release());
+    napi_set_named_property(env_, obj, "context", contextObj);
+
     napi_wrap(env_, contextObj, new std::weak_ptr<AbilityRuntime::Context>(context),
         [](napi_env env, void* data, void*) {
             delete static_cast<std::weak_ptr<AbilityRuntime::Context>*>(data);

@@ -159,6 +159,11 @@ int32_t AdLoadService::RequestAdBody(const std::string &request, const std::stri
     connectionWant.SetElementName(localElement.bundleName, localElement.apiServiceName);
     sptr<AdRequestConnection> serviceConnection =
         new (std::nothrow) AdRequestConnection(data, callback, localElement);
+    if (serviceConnection == nullptr) {
+        ADS_HILOGW(OHOS::Cloud::ADS_MODULE_JS_NAPI, "create AdRequestConnection failed");
+        delete data;
+        return Cloud::INNER_ERR;
+    }
     ErrCode errCode = AAFwk::AbilityManagerClient::GetInstance()->ConnectAbility(connectionWant, serviceConnection,
         localElement.userId);
     if (errCode != ERR_OK) {

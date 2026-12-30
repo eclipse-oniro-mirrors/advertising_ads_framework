@@ -25,9 +25,78 @@ namespace Cloud {
 const std::u16string AD_LOAD_INTERFACE_TOKEN = u"com.ohos.AdsCoreService";
 const std::u16string API_SERVICE_INTERFACE_TOKEN = u"com.ohos.AdsApiService";
 
+// UTF-8 encoding rules, reference to RFC 3629
+constexpr uint32_t UTF8_ONE_BYTE_MAX = 0x7F; // 0xxxxxxx: ASCII
+constexpr unsigned char UTF8_TWO_BYTE_LEAD_MASK = 0xE0; // 110xxxxx: 2-byte sequence
+constexpr unsigned char UTF8_TWO_BYTE_LEAD_MARK = 0xC0;
+constexpr uint32_t UTF8_TWO_BYTE_MIN_CODE_POINT = 0x80;
+constexpr size_t UTF8_TWO_BYTE_FOLLOW_NUM = 1;
+constexpr unsigned char UTF8_THREE_BYTE_LEAD_MASK = 0xF0; // 1110xxxx: 3-byte sequence
+constexpr unsigned char UTF8_THREE_BYTE_LEAD_MARK = 0xE0;
+constexpr uint32_t UTF8_THREE_BYTE_MIN_CODE_POINT = 0x800;
+constexpr size_t UTF8_THREE_BYTE_FOLLOW_NUM = 2;
+constexpr unsigned char UTF8_FOUR_BYTE_LEAD_MASK = 0xF8; // 11110xxx: 4-byte sequence
+constexpr unsigned char UTF8_FOUR_BYTE_LEAD_MARK = 0xF0;
+constexpr uint32_t UTF8_FOUR_BYTE_MIN_CODE_POINT = 0x10000;
+constexpr size_t UTF8_FOUR_BYTE_FOLLOW_NUM = 3;
+constexpr unsigned char UTF8_CONTINUATION_MASK = 0xC0; // 10xxxxxx: continuation byte
+constexpr unsigned char UTF8_CONTINUATION_MARK = 0x80;
+constexpr uint32_t UTF8_CODE_POINT_MASK = 0x3F; // payload bits of a lead byte
+constexpr uint32_t UTF8_CONTINUATION_BITS = 6; // payload bits of a continuation byte
+constexpr uint32_t UTF8_MAX_CODE_POINT = 0x10FFFF; // max code point of Unicode
+constexpr uint32_t UTF16_SURROGATE_MIN = 0xD800; // reserved for UTF-16 surrogate pairs
+constexpr uint32_t UTF16_SURROGATE_MAX = 0xDFFF;
+
+static bool IsValidUtf8(const std::string &str)
+{
+    size_t index = 0;
+    size_t length = str.length();
+    while (index < length) {
+        unsigned char ch = static_cast<unsigned char>(str[index]);
+        size_t followCount = 0;
+        uint32_t minCodePoint = 0;
+        if (ch <= UTF8_ONE_BYTE_MAX) { // 0xxxxxxx: ASCII
+            index++;
+            continue;
+        } else if ((ch & UTF8_TWO_BYTE_LEAD_MASK) == UTF8_TWO_BYTE_LEAD_MARK) {
+            followCount = UTF8_TWO_BYTE_FOLLOW_NUM;
+            minCodePoint = UTF8_TWO_BYTE_MIN_CODE_POINT;
+        } else if ((ch & UTF8_THREE_BYTE_LEAD_MASK) == UTF8_THREE_BYTE_LEAD_MARK) {
+            followCount = UTF8_THREE_BYTE_FOLLOW_NUM;
+            minCodePoint = UTF8_THREE_BYTE_MIN_CODE_POINT;
+        } else if ((ch & UTF8_FOUR_BYTE_LEAD_MASK) == UTF8_FOUR_BYTE_LEAD_MARK) {
+            followCount = UTF8_FOUR_BYTE_FOLLOW_NUM;
+            minCodePoint = UTF8_FOUR_BYTE_MIN_CODE_POINT;
+        } else {
+            return false; // invalid lead byte, e.g. truncated continuation byte
+        }
+        if (index + followCount >= length) {
+            return false; // sequence truncated at end of string
+        }
+        uint32_t codePoint = ch & (UTF8_CODE_POINT_MASK >> followCount);
+        for (size_t i = 1; i <= followCount; i++) {
+            unsigned char follow = static_cast<unsigned char>(str[index + i]);
+            if ((follow & UTF8_CONTINUATION_MASK) != UTF8_CONTINUATION_MARK) {
+                return false; // not a 10xxxxxx continuation byte
+            }
+            codePoint = (codePoint << UTF8_CONTINUATION_BITS) + (follow & UTF8_CODE_POINT_MASK);
+        }
+        if (codePoint < minCodePoint || codePoint > UTF8_MAX_CODE_POINT ||
+            (codePoint >= UTF16_SURROGATE_MIN && codePoint <= UTF16_SURROGATE_MAX)) {
+            return false; // overlong encoding / out of Unicode range / UTF-16 surrogate
+        }
+        index += followCount + 1;
+    }
+    return true;
+}
+
 inline std::u16string Str8ToStr16(const std::string &str)
 {
     ADS_HILOGI(OHOS::Cloud::ADS_MODULE_SERVICE, "Str8ToStr16");
+    if (!IsValidUtf8(str)) {
+        ADS_HILOGE(OHOS::Cloud::ADS_MODULE_SERVICE, "Invalid UTF-8 input, conversion failed");
+        return u"";
+    }
     std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
     std::u16string result = convert.from_bytes(str);
     return result;
